@@ -13044,7 +13044,7 @@ IMPLICIT NONE
       ENDIF
 
       IF ( wrf_dm_on_monitor() ) THEN
-        OPEN(rrtmg_unit,FILE='RRTMG_LW_DATA',                  &
+        OPEN(rrtmg_unit,FILE='RRTMG_LW_DATA',CONVERT='BIG_ENDIAN',                  &
              FORM='UNFORMATTED',STATUS='OLD',ERR=9009)
       ENDIF
 
