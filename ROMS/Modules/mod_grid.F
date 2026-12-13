@@ -268,6 +268,13 @@
           real(r8), pointer :: z_r(:,:,:)
           real(r8), pointer :: z_v(:,:,:)
           real(r8), pointer :: z_w(:,:,:)
+!  kp_iter4b: rank-1 anchors for HBM allocation of Hz/z_r/z_w (libkpcommon);
+!  active only with -DKP_MEM_ROMS_ON_HBM.
+#ifdef KP_MEM_ROMS_ON_HBM
+          real(r8), pointer :: Hz1d(:)
+          real(r8), pointer :: z_r1d(:)
+          real(r8), pointer :: z_w1d(:)
+#endif
 # ifdef ICESHELF
           real(r8), pointer :: IcePress(:,:)
           real(r8), pointer :: zice(:,:)
@@ -390,6 +397,11 @@
 !=======================================================================
 !
       USE mod_param
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: HBM-paired allocation for GRID(ng)%Hz/z_r/z_w (libkpcommon)
+      USE mod_kpcommon, ONLY: kp_alloc_hbm_r8, kp_probe_hbm_r8,         &
+   &                          kp_node_of_cpu
+#endif
 !
 !  Local variable declarations.
 !
@@ -401,6 +413,9 @@
       integer  :: my_size
 !
       real(r8) :: size2d
+#ifdef KP_MEM_ROMS_ON_HBM
+      integer :: nelm_g
+#endif
 !
 !-----------------------------------------------------------------------
 !  Allocate and initialize module variables.
@@ -605,8 +620,20 @@
 #endif
 
 #ifdef SOLVE3D
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: Hz on paired HBM node (auto DDR fallback; zero-fill harmless -
+!  set_depth overwrites Hz every step afterwards)
+      nelm_g=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)
+      GRID(ng) % Hz1d => kp_alloc_hbm_r8 (nelm_g)
+      GRID(ng) % Hz(LBi:UBi,LBj:UBj,1:N(ng)) => GRID(ng) % Hz1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+      GRID(ng) % Hz1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: Hz cpu_node=', kp_node_of_cpu(),  &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (GRID(ng) % Hz1d, nelm_g)
+#else
       allocate ( GRID(ng) % Hz(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+#endif
 
 # ifdef ADJUST_BOUNDARY
       allocate ( GRID(ng) % Hz_bry(LBij:UBij,N(ng),4) )
@@ -625,14 +652,38 @@
       allocate ( GRID(ng) % z0_w(LBi:UBi,LBj:UBj,0:N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
 
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: z_r on paired HBM node (auto DDR fallback; zero-fill harmless
+!  - set_depth overwrites z_r every step afterwards)
+      nelm_g=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)
+      GRID(ng) % z_r1d => kp_alloc_hbm_r8 (nelm_g)
+      GRID(ng) % z_r(LBi:UBi,LBj:UBj,1:N(ng)) => GRID(ng) % z_r1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+      GRID(ng) % z_r1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: z_r cpu_node=', kp_node_of_cpu(), &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (GRID(ng) % z_r1d, nelm_g)
+#else
       allocate ( GRID(ng) % z_r(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+#endif
 
       allocate ( GRID(ng) % z_v(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
 
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: z_w on paired HBM node (auto DDR fallback; zero-fill harmless
+!  - set_depth overwrites z_w every step afterwards)
+      nelm_g=(UBi-LBi+1)*(UBj-LBj+1)*(N(ng)+1)
+      GRID(ng) % z_w1d => kp_alloc_hbm_r8 (nelm_g)
+      GRID(ng) % z_w(LBi:UBi,LBj:UBj,0:N(ng)) => GRID(ng) % z_w1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+      GRID(ng) % z_w1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: z_w cpu_node=', kp_node_of_cpu(), &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (GRID(ng) % z_w1d, nelm_g)
+#else
       allocate ( GRID(ng) % z_w(LBi:UBi,LBj:UBj,0:N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+#endif
 
 # ifdef ICESHELF
       allocate ( GRID(ng) % IcePress(LBi:UBi,LBj:UBj) )
@@ -877,6 +928,10 @@
 !=======================================================================
 !
       USE mod_param,   ONLY : Ngrids
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: free the HBM allocations behind GRID(ng)%Hz/z_r/z_w
+      USE mod_kpcommon, ONLY: kp_free_r8
+#endif
 #ifdef SUBOBJECT_DEALLOCATION
       USE destroy_mod, ONLY : destroy
 #endif
@@ -1273,6 +1328,18 @@
       IF (.not.destroy(ng, GRID(ng)%ad_z_w, MyFile,                     &
      &                 __LINE__, 'GRID(ng)%ad_z_w')) RETURN
 #  endif
+# endif
+#endif
+#ifdef KP_MEM_ROMS_ON_HBM
+!-----------------------------------------------------------------------
+!  kp_iter4b: free HBM allocation behind GRID(ng)%Hz/z_r/z_w (pointer
+!  components are not freed by the derived-type deallocate below).
+!-----------------------------------------------------------------------
+!
+# ifdef SOLVE3D
+      call kp_free_r8 (GRID(ng) % Hz1d)
+      call kp_free_r8 (GRID(ng) % z_r1d)
+      call kp_free_r8 (GRID(ng) % z_w1d)
 # endif
 #endif
 !

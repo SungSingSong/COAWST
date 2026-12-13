@@ -41,7 +41,7 @@
        FIXEDFLAGS := -ffixed-form
         FREEFLAGS := -ffree-form -ffree-line-length-none
               CPP := /usr/bin/cpp
-         CPPFLAGS := -P -traditional -w              # -w turns off warnings
+         CPPFLAGS := -P -traditional -w -DKP_MEM_ROMS_ON_HBM              # -w turns off warnings
            INCDIR := /usr/include /usr/local/bin
             SLIBS := -L/usr/local/lib -L/usr/lib -L/usr/lib64
             ULIBS :=
@@ -454,3 +454,7 @@ FFLAGS += -fallow-argument-mismatch  # GCC 兜底
 
 # GCC 注入（build_coawst_gcc_all_v2.sh 2026-12-12）
 FFLAGS += -O3 -mcpu=hip11
+# KP_MEM_ROMS_ON_HBM 开关宏（2026-12-13）: mod_ocean/mod_grid HBM 分配
+# CPPFLAGS 供 .F→.f90 cpp 步（缺它宏被剥）; FFLAGS 供 .f90→.o 编译步
+# 关闭方式: KP_HBM_ENABLE=0 跑构建脚本（脚本会剥离此宏, 开关权威在脚本）
+FFLAGS += -DKP_MEM_ROMS_ON_HBM

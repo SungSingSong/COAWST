@@ -133,6 +133,18 @@
           real(r8), pointer :: ru(:,:,:,:)
           real(r8), pointer :: rv(:,:,:,:)
           real(r8), pointer :: t(:,:,:,:,:)
+!  kp_iter1-3: rank-1 anchors for HBM allocation (libkpcommon); active only
+!  with -DKP_MEM_ROMS_ON_HBM, otherwise the original allocate path is used.
+#ifdef KP_MEM_ROMS_ON_HBM
+          real(r8), pointer :: t1d(:)
+          real(r8), pointer :: u1d(:)
+          real(r8), pointer :: v1d(:)
+!  kp_iter4b: anchors for rho/pden + W/wvel (candidate batch B)
+          real(r8), pointer :: rho1d(:)
+          real(r8), pointer :: pden1d(:)
+          real(r8), pointer :: W1d(:)
+          real(r8), pointer :: wvel1d(:)
+#endif
           real(r8), pointer :: u(:,:,:,:)
           real(r8), pointer :: ua(:,:,:)
           real(r8), pointer :: v(:,:,:,:)
@@ -158,6 +170,13 @@
           real(r8), pointer :: v_stokes(:,:,:)
           real(r8), pointer :: W_stokes(:,:,:)
           real(r8), pointer :: wstvel(:,:,:)
+!  kp_iter3: rank-1 anchors for HBM allocation of WEC 3D family
+#ifdef KP_MEM_ROMS_ON_HBM
+          real(r8), pointer :: u_stokes1d(:)
+          real(r8), pointer :: v_stokes1d(:)
+          real(r8), pointer :: W_stokes1d(:)
+          real(r8), pointer :: wstvel1d(:)
+#endif
 # endif
 # ifdef UV_KIRBY
           real(r8), pointer :: uwave(:,:)
@@ -435,6 +454,11 @@
 !=======================================================================
 !
       USE mod_param
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter1: HBM-paired allocation for OCEAN(ng)%t (libkpcommon)
+      USE mod_kpcommon, ONLY: kp_alloc_hbm_r8, kp_probe_hbm_r8,         &
+   &                          kp_node_of_cpu
+#endif
 !
 !  Imported variable declarations.
 !
@@ -443,6 +467,9 @@
 !  Local variable declarations.
 !
       real(r8) :: size2d
+#ifdef KP_MEM_ROMS_ON_HBM
+      integer :: nelm_t
+#endif
 !
 !-----------------------------------------------------------------------
 !  Allocate and initialize module variables.
@@ -504,11 +531,33 @@
 
 #ifdef SOLVE3D
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: pden on paired HBM node (auto DDR fallback; zero-fill harmless
+!  - pden computed by rho_eos before first read)
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)
+      OCEAN(ng) % pden1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % pden(LBi:UBi,LBj:UBj,1:N(ng)) => OCEAN(ng) % pden1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+      OCEAN(ng) % pden1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: pden cpu_node=', kp_node_of_cpu(),&
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % pden1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % pden(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+#endif
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: rho on paired HBM node (same pattern as pden)
+      OCEAN(ng) % rho1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % rho(LBi:UBi,LBj:UBj,1:N(ng)) => OCEAN(ng) % rho1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+      OCEAN(ng) % rho1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: rho cpu_node=', kp_node_of_cpu(), &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % rho1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % rho(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+#endif
 !
       allocate ( OCEAN(ng) % ru(LBi:UBi,LBj:UBj,0:N(ng),2) )
       Dmem(ng)=Dmem(ng)+2.0_r8*REAL(N(ng)+1,r8)*size2d
@@ -516,23 +565,73 @@
       allocate ( OCEAN(ng) % rv(LBi:UBi,LBj:UBj,0:N(ng),2) )
       Dmem(ng)=Dmem(ng)+2.0_r8*REAL(N(ng)+1,r8)*size2d
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter1: t on paired HBM node (kp_alloc_hbm, auto DDR fallback);
+!  halo bounds kept by pointer remapping (validate: kp_probe_hbm_r8 print)
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)*3*NT(ng)
+      OCEAN(ng) % t1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % t(LBi:UBi,LBj:UBj,1:N(ng),1:3,1:NT(ng)) =>            &
+     &                                        OCEAN(ng) % t1d
+      Dmem(ng)=Dmem(ng)+3.0_r8*REAL(N(ng)*NT(ng),r8)*size2d
+!  kp_iter1: fault all pages before probing (mbind places on fault, not on
+!  allocation; zero-fill is harmless - initial.F overwrites t afterwards)
+      OCEAN(ng) % t1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: t cpu_node=', kp_node_of_cpu(),   &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % t1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % t(LBi:UBi,LBj:UBj,N(ng),3,NT(ng)) )
       Dmem(ng)=Dmem(ng)+3.0_r8*REAL(N(ng)*NT(ng),r8)*size2d
+#endif
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter2: u on paired HBM node (auto DDR fallback; zero-fill before probe
+!  is harmless - initial.F overwrites u afterwards)
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)*2
+      OCEAN(ng) % u1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % u(LBi:UBi,LBj:UBj,1:N(ng),1:2) => OCEAN(ng) % u1d
+      Dmem(ng)=Dmem(ng)+2.0_r8*REAL(N(ng),r8)*size2d
+      OCEAN(ng) % u1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: u cpu_node=', kp_node_of_cpu(),   &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % u1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % u(LBi:UBi,LBj:UBj,N(ng),2) )
       Dmem(ng)=Dmem(ng)+2.0_r8*REAL(N(ng),r8)*size2d
+#endif
 !
       allocate ( OCEAN(ng) % ua(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter2: v on paired HBM node (same pattern as u)
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)*2
+      OCEAN(ng) % v1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % v(LBi:UBi,LBj:UBj,1:N(ng),1:2) => OCEAN(ng) % v1d
+      Dmem(ng)=Dmem(ng)+2.0_r8*REAL(N(ng),r8)*size2d
+      OCEAN(ng) % v1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: v cpu_node=', kp_node_of_cpu(),   &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % v1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % v(LBi:UBi,LBj:UBj,N(ng),2) )
       Dmem(ng)=Dmem(ng)+2.0_r8*REAL(N(ng),r8)*size2d
+#endif
 !
       allocate ( OCEAN(ng) % va(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: W on paired HBM node (auto DDR fallback; zero-fill harmless -
+!  W computed in vertical advection before first read)
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*(N(ng)+1)
+      OCEAN(ng) % W1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % W(LBi:UBi,LBj:UBj,0:N(ng)) => OCEAN(ng) % W1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+      OCEAN(ng) % W1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: W cpu_node=', kp_node_of_cpu(),   &
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % W1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % W(LBi:UBi,LBj:UBj,0:N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+#endif
 
 # if defined OMEGA_IMPLICIT
 !
@@ -540,8 +639,18 @@
       Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
 # endif
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter4b: wvel on paired HBM node (same pattern as W)
+      OCEAN(ng) % wvel1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % wvel(LBi:UBi,LBj:UBj,0:N(ng)) => OCEAN(ng) % wvel1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+      OCEAN(ng) % wvel1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: wvel cpu_node=', kp_node_of_cpu(),&
+     &       ' hbm_frac=', kp_probe_hbm_r8 (OCEAN(ng) % wvel1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % wvel(LBi:UBi,LBj:UBj,0:N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+#endif
 # ifdef NEMURO_SED1
       ! Add a 2D array for sediment pools
       allocate ( OCEAN(ng) % PONsed(LBi:UBi,LBj:UBj) )
@@ -562,6 +671,47 @@
 
 # if defined WEC
 !
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter3: WEC 3D family on paired HBM node (auto DDR fallback; zero-fill
+!  harmless - WEC kernels compute these before first read)
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*N(ng)
+      OCEAN(ng) % u_stokes1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % u_stokes(LBi:UBi,LBj:UBj,1:N(ng)) =>                  &
+     &                                        OCEAN(ng) % u_stokes1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+      OCEAN(ng) % u_stokes1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: u_stokes cpu_node=',              &
+     &       kp_node_of_cpu(), ' hbm_frac=',                            &
+     &       kp_probe_hbm_r8 (OCEAN(ng) % u_stokes1d, nelm_t)
+!
+      OCEAN(ng) % v_stokes1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % v_stokes(LBi:UBi,LBj:UBj,1:N(ng)) =>                  &
+     &                                        OCEAN(ng) % v_stokes1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
+      OCEAN(ng) % v_stokes1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: v_stokes cpu_node=',              &
+     &       kp_node_of_cpu(), ' hbm_frac=',                            &
+     &       kp_probe_hbm_r8 (OCEAN(ng) % v_stokes1d, nelm_t)
+!
+      nelm_t=(UBi-LBi+1)*(UBj-LBj+1)*(N(ng)+1)
+      OCEAN(ng) % W_stokes1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % W_stokes(LBi:UBi,LBj:UBj,0:N(ng)) =>                  &
+     &                                        OCEAN(ng) % W_stokes1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+      OCEAN(ng) % W_stokes1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: W_stokes cpu_node=',              &
+     &       kp_node_of_cpu(), ' hbm_frac=',                            &
+     &       kp_probe_hbm_r8 (OCEAN(ng) % W_stokes1d, nelm_t)
+!
+      OCEAN(ng) % wstvel1d => kp_alloc_hbm_r8 (nelm_t)
+      OCEAN(ng) % wstvel(LBi:UBi,LBj:UBj,0:N(ng)) =>                    &
+     &                                        OCEAN(ng) % wstvel1d
+      Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+      OCEAN(ng) % wstvel1d(:) = 0.0_r8
+      print '(a,i3,a,f6.2)', 'kp_hbm: wstvel cpu_node=',                &
+     &       kp_node_of_cpu(), ' hbm_frac=',                            &
+     &       kp_probe_hbm_r8 (OCEAN(ng) % wstvel1d, nelm_t)
+#else
       allocate ( OCEAN(ng) % u_stokes(LBi:UBi,LBj:UBj,N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng),r8)*size2d
 !
@@ -573,6 +723,7 @@
 !
       allocate ( OCEAN(ng) % wstvel(LBi:UBi,LBj:UBj,0:N(ng)) )
       Dmem(ng)=Dmem(ng)+REAL(N(ng)+1,r8)*size2d
+#endif
 # endif
 
 # ifdef UV_KIRBY
@@ -1115,6 +1266,10 @@
 !=======================================================================
 !
       USE mod_param,   ONLY : Ngrids
+#ifdef KP_MEM_ROMS_ON_HBM
+!  kp_iter1: free the HBM allocation behind OCEAN(ng)%t (libkpcommon)
+      USE mod_kpcommon, ONLY: kp_free_r8
+#endif
 #ifdef SUBOBJECT_DEALLOCATION
       USE destroy_mod, ONLY : destroy
 #endif
@@ -1668,6 +1823,29 @@
 
       IF (.not.destroy(ng, OCEAN(ng)%vG, MyFile,                        &
      &                 __LINE__, 'OCEAN(ng)%vG')) RETURN
+#  endif
+# endif
+#endif
+!
+#ifdef KP_MEM_ROMS_ON_HBM
+!-----------------------------------------------------------------------
+!  kp_iter1: free HBM allocation behind OCEAN(ng)%t (pointer components
+!  are not freed by the derived-type deallocate below).
+!-----------------------------------------------------------------------
+!
+# ifdef SOLVE3D
+      call kp_free_r8 (OCEAN(ng) % t1d)
+      call kp_free_r8 (OCEAN(ng) % u1d)
+      call kp_free_r8 (OCEAN(ng) % v1d)
+      call kp_free_r8 (OCEAN(ng) % rho1d)
+      call kp_free_r8 (OCEAN(ng) % pden1d)
+      call kp_free_r8 (OCEAN(ng) % W1d)
+      call kp_free_r8 (OCEAN(ng) % wvel1d)
+#  if defined WEC
+      call kp_free_r8 (OCEAN(ng) % u_stokes1d)
+      call kp_free_r8 (OCEAN(ng) % v_stokes1d)
+      call kp_free_r8 (OCEAN(ng) % W_stokes1d)
+      call kp_free_r8 (OCEAN(ng) % wstvel1d)
 #  endif
 # endif
 #endif
