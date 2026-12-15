@@ -8,6 +8,7 @@ RM      =       rm -f
 
 
 MODULES =       module_driver_constants.o  \
+                module_kp_wrf_hbm.o        \
                 module_domain_type.o       \
                 atm_coupler.o              \
                 module_streams.o           \

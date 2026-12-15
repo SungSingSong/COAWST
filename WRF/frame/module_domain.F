@@ -31,6 +31,9 @@ MODULE module_domain
    USE module_wrf_error
    USE module_utility
    USE module_domain_type
+#ifdef KP_MEM_WRF_ON_HBM
+   USE module_kp_wrf_hbm, ONLY : kp_wrf_hbm_init
+#endif
 
    ! In WRFV3, the module_domain_type is defined
    ! in a separaate source file, frame/module_domain_type.F
@@ -1336,6 +1339,9 @@ CONTAINS
       num_bytes_allocated = 0 
 
       ! Now use auto-split routines to allocate
+#ifdef KP_MEM_WRF_ON_HBM
+      CALL kp_wrf_hbm_init()   ! mallopt 锁定必须先于 allocs 内第一个 >=128KB ALLOCATE
+#endif
 #include "allocs_calls.inc"
 
       IF ( .NOT. grid%have_displayed_alloc_stats ) THEN

@@ -10,6 +10,63 @@
 #include "data.h"
 #include "sym.h"
 
+/* kp 方案B twin 名单 (2026-12-13, ROMS 方案B 移植): 名单场 ALLOCATE 改
+ * kp_alloc_hbm 新 mmap + mbind + 指针重映射 (状态场本为 POINTER, 类型零改动)。
+ * 选择条件: 高流量密度 且单场 <4MB (mallopt 阈值内不可 bind, 必须 C 侧新 mmap)。
+ * 发射带 KP_MEM_WRF_ON_HBM 双路径: 宏开 = kp_alloc 路径; 宏关 = 原始
+ * ALLOCATE/DEALLOCATE 原样发射 (可恢复性)。
+ * 仅 tchar=='R' (real) 参与; FOURD (如 moist) 不在名单, 走方案A bind 不变。
+ * 批2 (2026-12-13): u/v/t/ph/w_2 五场, 222MB/步, 实测 basic −13%。
+ * 批3 (2026-12-14): P0-A 余量 21 场 (rw_tend/t_tend/ph_tend 经生成代码核实
+ *   不存在为 3D 场, 从文档 P0-A 名单剔除), +220MB/步, P0 全包 ≈82% 流量。 */
+static char *kp_twin_list[] = {
+  /* 批2: tl=2 动力场 */
+  "u_2", "v_2", "t_2", "ph_2", "w_2",
+  /* 批3: tl=1 动力场 */
+  "u_1", "v_1", "w_1", "t_1", "ph_1",
+  /* 批3: 声波/趋势族 */
+  "ww", "rw", "ru", "rv", "ru_tend", "rv_tend",
+  /* 批3: save 层 */
+  "u_save", "v_save", "t_save",
+  /* 批3: 诊断/基态族 */
+  "p", "pb", "al", "alb", "alt", "php", "phb",
+  /* 批4 (2026-12-14): P1-C 7 场 (文档13场中 th_phy/p_phy/pi_phy/p8w/t8w/dz8w
+   *   经 state_struct.inc 核实非 registry 场, 剔除) + P1-D 6 场 PBL 倾向 */
+  "rho", "t_phy", "z", "z_at_w", "p_hyd", "p_hyd_w", "th_phy_m_t0",
+  /* 批4: P1-D PBL 倾向 */
+  "rublten", "rvblten", "rthblten", "rqvblten", "rqcblten", "rqiblten"
+} ;
+
+static int
+kp_is_twin ( const char * s )
+{
+  int i ;
+  for ( i = 0 ; i < (int)(sizeof(kp_twin_list)/sizeof(kp_twin_list[0])) ; i++ )
+    if ( strcmp( s, kp_twin_list[i] ) == 0 ) return(1) ;
+  return(0) ;
+}
+
+/* 指针重映射要求界对形式 lb:ub (F2018 10.2.2.2): "grid%u_2(1,1,1) =>" 非法
+ * ("Expected bounds specification"), 必须转成 "(1:1,1:1,1:1)"。
+ * 输入 = dimension_with_ones 的 ALLOCATE 形状 "(1,1,1)" (逐 token 裸 1)。 */
+static char kp_remapping_buf[128] ;
+static char *
+kp_ones_to_remap ( const char * dim )
+{
+  int i, j = 0 ;
+  kp_remapping_buf[j++] = '(' ;
+  for ( i = 1 ; dim[i] != '\0' && dim[i] != ')' ; i++ ) {
+    if ( dim[i] == ',' ) {
+      kp_remapping_buf[j++] = ':' ; kp_remapping_buf[j++] = '1' ; kp_remapping_buf[j++] = ',' ;
+    } else {
+      kp_remapping_buf[j++] = dim[i] ;
+    }
+  }
+  kp_remapping_buf[j++] = ':' ; kp_remapping_buf[j++] = '1' ;
+  kp_remapping_buf[j++] = ')' ; kp_remapping_buf[j] = '\0' ;
+  return kp_remapping_buf ;
+}
+
 int
 gen_alloc ( char * dirname )
 {
@@ -128,6 +185,9 @@ gen_alloc1 ( char * dirname )
             "  USE module_domain_type\n"
             "  USE module_configure, ONLY : model_config_rec, grid_config_rec_type, in_use_for_config, model_to_grid_config_rec\n"
             "  USE module_scalar_tables ! this includes module_state_description too\n"
+            "#ifdef KP_MEM_WRF_ON_HBM\n"
+            "  USE module_kp_wrf_hbm, ONLY : kp_wrf_hbm_bind_R, kp_wrf_hbm_bind_D, kp_wrf_hbm_bind_I, kp_wrf_hbm_probe_R, kp_wrf_hbm_probe_D, kp_wrf_hbm_probe_I, kp_wrf_hbm_alloc_R\n"
+            "#endif\n"
             "  IMPLICIT NONE\n"
             "  !  Input data.\n\n"
             "  TYPE(domain)               , POINTER          :: grid\n"
@@ -161,6 +221,7 @@ gen_alloc1 ( char * dirname )
             "  INTEGER ierr\n\n"
             "  INTEGER                              :: loop\n"
             "  INTEGER(KIND=8)                      :: nba ! number of bytes allocated per variable\n"
+            "  INTEGER                              :: nelm ! kp twin: element count for kp_alloc remap\n"
             "  CHARACTER(LEN=256)                   :: message_string\n\n"
             "  ! Local data\n\n"
             "  TYPE ( grid_config_rec_type ) :: config_flags\n\n"
@@ -510,11 +571,38 @@ if ( tag == 1 )
            fprintf(fp,"#endif\n") ;
          }
 	 if ( sw == 1 ) {
+           /* kp 方案B twin: 宏开走 kp_alloc_hbm (C 侧 mmap+mbind, 指针重映射,
+            * 状态场本为 POINTER); 宏关回落原始 ALLOCATE 原样发射。 */
+           int kp_twin = ( p->type != NULL && tchar == 'R' && kp_is_twin(fname) ) ;
+           if ( kp_twin ) {
+             fprintf(fp,"#ifdef KP_MEM_WRF_ON_HBM\n") ;
+             fprintf(fp,"  nelm = &\n(%s)\n",
+                     array_size_expression("", "(", -1, t2, p, post_for_count, "model_config_rec%")) ;
+             fprintf(fp,"  %s%s%s => kp_wrf_hbm_alloc_%c(nba, nelm)\n",
+                     structname, fname,
+                     dimension_with_ranges( "", "(", -1, t2, p, post, "model_config_rec%"),
+                     tchar) ;
+             fprintf(fp,"  IF (.NOT. ASSOCIATED(%s%s)) CALL wrf_error_fatal ( &\n    'kp_alloc_hbm: Failed to allocate %s%s (HBM/DDR). ')\n",
+                     structname, fname, structname, fname) ;
+             fprintf(fp,"#else\n") ;
+           }
            fprintf(fp, "  ALLOCATE(%s%s%s,STAT=ierr)\n  if (ierr.ne.0) then\n    CALL wrf_error_fatal ( &\n    'frame/module_domain.f: Failed to allocate %s%s%s. ')\n  endif\n",
                 structname, fname,
-                dimension_with_ranges( "", "(", -1, t2, p, post, "model_config_rec%"), 
+                dimension_with_ranges( "", "(", -1, t2, p, post, "model_config_rec%"),
                 structname, fname,
-                dimension_with_ranges( "", "(", -1, t2, p, post, "model_config_rec%")); 
+                dimension_with_ranges( "", "(", -1, t2, p, post, "model_config_rec%"));
+           if ( kp_twin ) fprintf(fp,"#endif\n") ;
+           /* kp_wrf_hbm (方案A, demo 2533606): bind-before-fault, 插在 ALLOCATE 与
+            * 首触写之间; 名单过滤在 module_kp_wrf_hbm 内, 名单外零操作。
+            * 类型特定名 kp_wrf_hbm_bind_%c 绕开泛型解析 (gfortran 12 泛型对
+            * 非 TARGET 实参→TARGET 形参拒绝匹配报 no specific, 直接调用宽容,
+            * /tmp/t1/t3 复现实测); L/? 类型不发射 (泛型无匹配 + 名单永不收 logical)
+            * twin 场跳过 bind: kp_alloc_hbm 在 fault 前已 mbind, 再 bind 是冗余 */
+           if( ! kp_twin && p->type != NULL && ( tchar == 'R' || tchar == 'D' || tchar == 'I' ) ) {
+             fprintf(fp,"#ifdef KP_MEM_WRF_ON_HBM\n") ;
+             fprintf(fp,"  CALL kp_wrf_hbm_bind_%c(%s%s, nba, '%s')\n", tchar, structname, fname, fname) ;
+             fprintf(fp,"#endif\n") ;
+           }
            fprintf(fp, "  IF ( setinitval .EQ. 1 .OR. setinitval .EQ. 3 ) %s%s=", structname , fname);
 
            if( p->type != NULL  &&   (!strcmp( p->type->name , "real" ) 
@@ -525,6 +613,14 @@ if ( tag == 1 )
              fprintf(fp, ".FALSE.\n");
            } else if ( !strcmp( p->type->name , "integer" ) ) {
              fprintf(fp, "0\n");
+           }
+
+           /* kp_wrf_hbm: 首触写后的页驻留探测 (frac) — 批判读证据。
+            * setinitval=0 (restart) 路径此处页面未触, frac 无意义勿作判读 */
+           if( p->type != NULL && ( tchar == 'R' || tchar == 'D' || tchar == 'I' ) ) {
+             fprintf(fp,"#ifdef KP_MEM_WRF_ON_HBM\n") ;
+             fprintf(fp,"  CALL kp_wrf_hbm_probe_%c(%s%s, nba, '%s')\n", tchar, structname, fname, fname) ;
+             fprintf(fp,"#endif\n") ;
            }
 
            if ( p->type->name[0] == 'l' && p->ndims >= 3 ) {
@@ -704,10 +800,22 @@ if ( tag == 1 )
                 structname, fname,  bdy_indicator(bdy), dimension_with_ones( "(",t2,p,")" ) ) ;
          }
        } else {
+           /* kp twin dummy 分支: 占位 1 元素也走 kp_alloc, 保证与主分支同一
+            * dealloc 路径 (kp_free), 避免对 malloc/C-mmap 双来源区分 */
+           int kp_twin = ( p->type != NULL && tchar == 'R' && kp_is_twin(fname) ) ;
+           if ( kp_twin ) {
+             fprintf(fp,"#ifdef KP_MEM_WRF_ON_HBM\n") ;
+             fprintf(fp,"  nba = %cWORDSIZE\n  nelm = 1\n", tchar) ;
+             fprintf(fp,"  %s%s%s => kp_wrf_hbm_alloc_%c(nba, nelm)\n",
+                     structname, fname, kp_ones_to_remap(dimension_with_ones( "(",t2,p,")" )), tchar) ;
+             fprintf(fp,"  IF (.NOT. ASSOCIATED(%s%s)) CALL wrf_error_fatal ( &\n    'kp_alloc_hbm: Failed to allocate dummy %s%s. ')\n",
+                     structname, fname, structname, fname) ;
+             fprintf(fp,"#else\n") ;
+           }
            fprintf(fp, "  ALLOCATE(%s%s%s,STAT=ierr)\n  if (ierr.ne.0) then\n    CALL wrf_error_fatal ( &\n    'frame/module_domain.f: Failed to allocate %s%s%s.  ')\n  endif\n",
-                structname, fname, dimension_with_ones( "(",t2,p,")" ), 
+                structname, fname, dimension_with_ones( "(",t2,p,")" ),
                 structname, fname, dimension_with_ones( "(",t2,p,")" ) ) ;
-
+           if ( kp_twin ) fprintf(fp,"#endif\n") ;
        }
 
        fprintf(fp,"ENDIF\n") ;  /* end of in_use conditional */
@@ -860,6 +968,7 @@ gen_dealloc1 ( char * dirname )
             "SUBROUTINE %s%d( grid )\n"
             "  USE module_wrf_error\n"
             "  USE module_domain_type\n"
+            "  USE module_kp_wrf_hbm, ONLY : kp_wrf_hbm_free_R\n"
             "  IMPLICIT NONE\n"
             "  TYPE( domain ), POINTER :: grid\n  INTEGER :: ierr\n",
             filename_prefix, idx
@@ -947,6 +1056,23 @@ gen_dealloc2 ( FILE * fp , char * structname , node_t * node, int idx, int numFi
 
   if (strcmp(fname,"chem_ic")==0)   continue ;  /* !!! add !!! */
 
+  /* kp twin dealloc: kp_alloc_hbm 的内存不得走 DEALLOCATE (free() C mmap
+   * 内部指针 = 堆破坏); 走 kp_free 读 16B 头正确 munmap。宏关回落原样。 */
+  {
+    int kp_twin_dealloc = ( p->type != NULL && !strcmp( p->type->name, "real" ) && kp_is_twin(fname) ) ;
+    if ( kp_twin_dealloc ) {
+        fprintf(fp,"#ifdef KP_MEM_WRF_ON_HBM\n") ;
+        fprintf(fp,
+"IF ( ASSOCIATED( %s%s ) ) THEN \n", structname, fname ) ;
+        fprintf(fp,
+"  CALL kp_wrf_hbm_free_R(%s%s)\n", structname, fname ) ;
+        fprintf(fp,
+"  NULLIFY(%s%s)\n",structname, fname ) ;
+        fprintf(fp,
+"ENDIF\n" ) ;
+        fprintf(fp,"#else\n") ;
+    }
+
 #ifdef USE_ALLOCATABLES
         fprintf(fp,
 "IF ( ALLOCATED( %s%s ) ) THEN \n", structname, fname ) ;
@@ -954,7 +1080,7 @@ gen_dealloc2 ( FILE * fp , char * structname , node_t * node, int idx, int numFi
         fprintf(fp,
 "IF ( ASSOCIATED( %s%s ) ) THEN \n", structname, fname ) ;
 #endif
-        fprintf(fp, 
+        fprintf(fp,
 "  DEALLOCATE(%s%s,STAT=ierr)\n if (ierr.ne.0) then\n CALL wrf_error_fatal ( &\n'frame/module_domain.f: Failed to deallocate %s%s. ')\n endif\n",
 structname, fname, structname, fname ) ;
 #ifndef USE_ALLOCATABLES
@@ -963,6 +1089,8 @@ structname, fname, structname, fname ) ;
 #endif
         fprintf(fp,
 "ENDIF\n" ) ;
+        if ( kp_twin_dealloc ) fprintf(fp,"#endif\n") ;
+  }
         }
 
 
