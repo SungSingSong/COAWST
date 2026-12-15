@@ -30,6 +30,13 @@ void *kp_alloc_on_node(size_t size, int node);
  * 功能永不降级, 只是数据放 DDR */
 void *kp_alloc_hbm(size_t size);
 
+/* 对已分配、未(全)fault 的内存区间 bind-before-fault 到当前核配对 HBM (WRF 方案A
+ * 原语, demo demos/mbind_vma 2533606 flat 8/8 PASS)。4KB 对齐后 mbind(MPOL_BIND);
+ * 拓扑/容量/mbind 失败 → 静默回退 DDR 返回 -1; 0=已绑定。
+ * 前置: 调用方先 mallopt(M_MMAP_THRESHOLD,128KB) 锁定(防大块走堆); glibc 块头
+ * 首页已 fault 落 DDR (~4KB/块, frac≈0.996) 为已知例外。 */
+int kp_mbind_vma(void *addr, size_t len);
+
 /* DDR 节点 → 配对 HBM 节点号; 越界 → -1 */
 int kp_hbm_node_of(int node);
 

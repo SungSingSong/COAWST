@@ -76,3 +76,29 @@ void kp_free(void *p)
     sz = *(size_t *)base;
     munmap(base, sz + 16);
 }
+
+/* kp_mbind_vma — 对"已分配、未(全)fault"的内存区间 bind-before-fault 到当前核配对
+ * HBM 节点 (WRF 方案A 原语; demo demos/mbind_vma, job 2533606 flat 8/8 PASS):
+ * glibc malloc 大块 → 独立 mmap VMA → mbind(MPOL_BIND) 设策略 → 首触落 HBM。
+ * 前置条件(调用方负责): 先 mallopt(M_MMAP_THRESHOLD,128*1024) 锁定, 否则动态阈值
+ * 可能把 >128KB 块塞进 brk 堆, mbind 波及堆邻接 (demo P1/P4 实证)。
+ * 守卫与 kp_alloc_hbm 同纪律: 拓扑不可得/配对越界/MemFree 不足/mbind 失败 →
+ * 静默回退 (不绑定, 页落 DDR), 返回 -1; 0 = 已绑定。
+ * 已知例外: glibc 在 malloc 时即写 mmap 块头 → VMA 首页(~4KB)先 fault 落 DDR,
+ * mbind 不迁已 fault 页 → frac≈0.996 而非 1.000 (demo T3/T5 实测 0.9962)。 */
+int kp_mbind_vma(void *addr, size_t len)
+{
+    unsigned long s, e, mask;
+
+    if (!addr || len == 0) return -1;
+    int hbm = kp_hbm_node_of(kp_node_of_cpu());
+    if (hbm < 0) return -1;
+    if (kp_node_memfree_kb(hbm) < (long)(len / 1024)) return -1;
+
+    s = (unsigned long)addr & ~(4096UL - 1);
+    e = ((unsigned long)addr + len + 4096UL - 1) & ~(4096UL - 1);
+    mask = 1UL << hbm;
+    if (syscall(SYS_mbind, (void *)s, (size_t)(e - s), MPOL_BIND, &mask,
+                sizeof(unsigned long) * 8, 0) != 0) return -1;
+    return 0;
+}
