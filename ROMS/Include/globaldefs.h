@@ -16,6 +16,25 @@
 */
 
 /*
+** >>>>> KP 临时测试宏（2026-12-16，WEC 计算不均衡 A/B 逐函数归因实验） <<<<<
+** 三个宏各自关闭对应 WEC 函数的 compute 段（零填充，BC/通信尾照常运行），
+** 每轮验证只放开一个 define，其余注释；全部注释 = 逐字恢复原行为。
+** 注意：改本文件后必须 touch 对应 .F 再 make（make 不跟踪头依赖）。
+** 轮次记录：R1 只开 STOKES（2026-12-16）→ 仍 t=30 NaN，源锁定 stokes 零值路径
+** （vf/wvelocity 原计算，Build_nwp 分支内容已验证）。R2 = 控制组：三个全关，
+** 编译=原物理等效，此跑必须健康；若仍 NaN 则问题在构建/环境而非宏。
+** R3 = 计时插桩（2026-12-16）：只开 KP_TIMER_STOKES（三个 NO_WEC 保持注释，
+** 基线物理），wec_stokes compute 段每步每 rank 打印 KPSTK 行，测 per-rank
+** 纯计算时间与不均衡。解析：抓 "KPSTK r= tile= step= t=" 按步跨 rank 统计。
+*/
+
+/* #define KP_TEST_NO_WEC_STOKES */
+/* #define KP_TEST_NO_WEC_VF      */
+/* #define KP_TEST_NO_WEC_WVELOCITY */
+
+#define KP_TIMER_STOKES
+
+/*
 ** Set assumed-shape array switch.  Imported arrays with dummy
 ** arguments that takes the shape of the actual argument passed
 ** to it.  If off, all the arrays are explicit-shape.  In some

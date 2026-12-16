@@ -410,6 +410,26 @@
 
 # include "set_bounds.h"
 !
+# ifdef KP_TEST_NO_WEC_VF
+!
+!  KP 临时测试宏：关闭纯计算，产出零填充。下游消费者（kp_cache 分支实测）：
+!  step2d_LF_AM3.h:1191/1995 (zetaw/qsp/bh/rukvf2d/rubrk2d 波浪 setup 动量项)
+!  与 prsgrd*.h:226/310 (zetat 波浪 setup 压力项) —— 全部 10 个产出数组
+!  必须置零，漏一个就是未初始化内存进动量方程（首步 NaN 实证）。
+!  尾段 BC/交换照常运行。宏未定义时走 #else 原计算。
+!
+      rustr3d=0.0_r8
+      rvstr3d=0.0_r8
+      rubrk2d=0.0_r8
+      rvbrk2d=0.0_r8
+      rukvf2d=0.0_r8
+      rvkvf2d=0.0_r8
+      bh=0.0_r8
+      qsp=0.0_r8
+      zetat=0.0_r8
+      zetaw=0.0_r8
+# else
+!
 !-----------------------------------------------------------------------
 !  Waves Effect on Currents kernel.
 !-----------------------------------------------------------------------
@@ -970,6 +990,9 @@
         END DO
 # endif
       END DO K_LOOP
+!
+!  End of KP_TEST_NO_WEC_VF guarded compute section.
+# endif
 !
 !  Apply boundary conditions.
 !

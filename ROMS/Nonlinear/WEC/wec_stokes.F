@@ -161,6 +161,10 @@
 !
 !  Imported variable declarations.
 !
+# ifdef KP_TIMER_STOKES
+      USE mod_parallel, ONLY : MyRank
+      USE mod_iounits,  ONLY : stdout
+# endif
       integer, intent(in) :: ng, tile
       integer, intent(in) :: LBi, UBi, LBj, UBj, UBk
       integer, intent(in) :: IminS, ImaxS, JminS, JmaxS
@@ -281,8 +285,38 @@
       real(r8) :: facto1, facto2
       real(r8) :: sdrx, sdry
 # endif
+# ifdef KP_TIMER_STOKES
+      integer (kind=8) :: kp_c0, kp_c1, kp_cr
+      real(dp)         :: kp_t
+# endif
 
 # include "set_bounds.h"
+!
+# ifdef KP_TIMER_STOKES
+!
+!  KP 临时计时宏：仅计下方 compute 门控块整体（纯计算，无 BC/交换/reduce）。
+!  每步每 tile 打印一行 KPSTK 到 stdout。宏未定义时编译期消除，零开销。
+!
+      CALL system_clock (COUNT=kp_c0, COUNT_RATE=kp_cr)
+# endif
+# ifdef KP_TEST_NO_WEC_STOKES
+!
+!  KP 临时测试宏：关闭纯计算，产出零填充（下游 step3d/rhs3d 消费者合法），
+!  尾段 BC/交换照常运行。宏未定义时走 #else 原计算。
+!
+!  Dstp 是本文件局部 scratch 数组，唯一赋值在原 compute 段内（:308），
+!  而尾段 2D Stokes 积分把它当除法分母（cff4=2/(Dstp+Dstp)）。宏模式下
+!  不补算就是未初始化垃圾 → 0×Inf/0×NaN → ubar_stokes NaN（Run5 首步
+!  NaN 实证根因）。此处逐字复制原计算，保证尾段语义与基线一致。
+!
+      DO j=Jstr-1,Jend+1
+        DO i=Istr-1,Iend+1
+          Dstp(i,j)=z_w(i,j,N(ng))-z_w(i,j,0)
+        END DO
+      END DO
+      u_stokes=0.0_r8
+      v_stokes=0.0_r8
+# else
 !
 !-----------------------------------------------------------------------
 !  Compute wave fields.
@@ -624,6 +658,16 @@
           END DO
         END DO
       END DO
+# endif
+!
+!  End of KP_TEST_NO_WEC_STOKES guarded compute section.
+# endif
+!
+# ifdef KP_TIMER_STOKES
+      CALL system_clock (COUNT=kp_c1)
+      kp_t=REAL(kp_c1-kp_c0,KIND=8)/REAL(kp_cr,KIND=8)
+      WRITE (stdout,95) MyRank, tile, iic(ng), kp_t
+ 95   FORMAT ('KPSTK r=',i4,' tile=',i3,' step=',i7,' t=',f12.6)
 # endif
 !
 !-----------------------------------------------------------------------

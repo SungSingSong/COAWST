@@ -144,6 +144,14 @@
       real(r8), dimension(IminS:ImaxS,JminS:JmaxS) :: DVst_avg1
 # include "set_bounds.h"
 !
+# ifdef KP_TEST_NO_WEC_WVELOCITY
+!
+!  KP 临时测试宏：关闭纯计算，产出零填充，尾段 BC/交换照常运行。
+!  宏未定义时走 #else 原计算。
+!
+      wstvel=0.0_r8
+# else
+!
 !-----------------------------------------------------------------------
 !  Compute "true" vertical velocity (m/s).
 !-----------------------------------------------------------------------
@@ -278,6 +286,9 @@
      &                      cff3*vert(i,j,N(ng)-2)
         END DO
       END DO J_LOOP
+!
+!  End of KP_TEST_NO_WEC_WVELOCITY guarded compute section.
+# endif
 !
 !  Set lateral boundary conditions.
 !
