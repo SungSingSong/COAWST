@@ -26,13 +26,20 @@
 ** R3 = 计时插桩（2026-12-16）：只开 KP_TIMER_STOKES（三个 NO_WEC 保持注释，
 ** 基线物理），wec_stokes compute 段每步每 rank 打印 KPSTK 行，测 per-rank
 ** 纯计算时间与不均衡。解析：抓 "KPSTK r= tile= step= t=" 按步跨 rank 统计。
+** R4 = 方案1 优化（2026-12-16）：KP_OPT_STOKES_CSE，wec_stokes 谱积分每列
+** 预计算 k 循环不变量（kp_t3=SINH 参数、kp_sh2=SINH(0.5cff3)^2、谱项均值），
+** u 段每 (k,is) 超越函数 4→2、v 段 3→2，与原式逐位一致（左结合因子顺序
+** 不变+libm 同参数逐位确定+无 fp-contract）。KP_TIMER_STOKES 已关，注释掉
+** 本行即逐字回到原实现。重开计时插桩见 R3 行 KP_TIMER_STOKES。
 */
 
 /* #define KP_TEST_NO_WEC_STOKES */
 /* #define KP_TEST_NO_WEC_VF      */
 /* #define KP_TEST_NO_WEC_WVELOCITY */
 
-#define KP_TIMER_STOKES
+/* #define KP_TIMER_STOKES */
+
+#define KP_OPT_STOKES_CSE
 
 /*
 ** Set assumed-shape array switch.  Imported arrays with dummy

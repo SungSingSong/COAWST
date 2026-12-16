@@ -284,6 +284,17 @@
       integer  :: is
       real(r8) :: facto1, facto2
       real(r8) :: sdrx, sdry
+#  ifdef KP_OPT_STOKES_CSE
+!
+!  KP 方案1：每列谱预计算工作数组。cff3(is) 与谱项两点均值均不含 k
+!  （k 循环不变量），提到 k 循环外一次算好。kind 对应原式：kp_f3h/kp_wnavg/
+!  kp_savg=r8（原式 r8 中间量），kp_t3/kp_sh2=dp（承接原 dp 变量 cff3 的
+!  位型）。MSCs 为运行时整型 → 自动数组。
+!
+      real(r8) :: kp_f3h
+      real(r8) :: kp_wnavg(MSCs), kp_savg(MSCs)
+      real(dp) :: kp_t3(MSCs), kp_sh2(MSCs)
+#  endif
 # endif
 # ifdef KP_TIMER_STOKES
       integer (kind=8) :: kp_c0, kp_c1, kp_cr
@@ -423,6 +434,20 @@
         DO i=IstrU,Iend
           fac3=Dstp(i-1,j)+Dstp(i,j)
           ofac3=1.0_r8/fac3
+#  ifdef KP_OPT_STOKES_CSE
+!
+!  KP 方案1：谱预计算。因子顺序与原式一致 → 逐位相同：
+!  kp_t3(is) = 原 cff3(is) = (0.5*fac3)*(spec_wn(i-1,j,is)+spec_wn(i,j,is))
+!  kp_sh2(is) = 原 SINH(0.5*cff3)**2（原 :456/:466 每层每 bin 重复求值）
+!
+          kp_f3h=0.5_r8*fac3
+          DO is=1,MSCs
+            kp_wnavg(is)=spec_wn(i-1,j,is)+spec_wn(i,j,is)
+            kp_t3(is)=kp_f3h*kp_wnavg(is)
+            kp_sh2(is)=SINH(0.5_r8*kp_t3(is))**2.0_r8
+            kp_savg(is)=spec_us(i-1,j,is)+spec_us(i,j,is)
+          END DO
+#  endif
 !
           DO k=1,N(ng)
             cff6=-1.0_r8+((z_w(i-1,j,k)+z_w(i,j,k))-                   &
@@ -442,7 +467,11 @@
 ! Store -2k(z_w-Dstp) for elseif in cff2, not used for Energy with
 ! Spectral Stokes
 !
+#  ifdef KP_OPT_STOKES_CSE
+            cff3=kp_t3(is)
+#  else
             cff3=0.5_r8*fac3*(spec_wn(i-1,j,is)+spec_wn(i,j,is))
+#  endif
             cff2=-0.5_r8*cff3*(cff6+cff7)
 !
 ! Compute Stokes drift when significant: with -2k(z_w-Dstp)<36. We do not add
@@ -453,7 +482,11 @@
             DO WHILE ((is.lt.MSCs).and.                                  &
      &                ((cff2.lt.kDmax).or.(k.eq.N(ng))))
               cff4 = 0.5_r8*cff3*(cff6-cff7)
+#  ifdef KP_OPT_STOKES_CSE
+              cff5 = 2.0_r8*cff4*kp_sh2(is)
+#  else
               cff5 = (2.0_r8*cff4*SINH(0.5_r8*cff3)**2.0_r8)
+#  endif
 !              
               IF (cff3.lt.kD2deep) THEN
 !
@@ -462,8 +495,13 @@
 ! Also, since cff4<cff2<36, sinh(cff4)/cff4 from layer averaging
 ! is always within r8 precision.
 !            
+#  ifdef KP_OPT_STOKES_CSE
+                facto2=SINH(cff4)*COSH(cff3-cff2)/                      &
+     &                    (cff5+eps)
+#  else
                 facto2=SINH(cff4)*COSH(cff3-cff2)/                      &
      &                    (2.0_r8*cff4*SINH(0.5_r8*cff3)**2.0_r8+eps)
+#  endif
               ELSE
 ! Deep water formulation when kD>=18. Use more accurate expression
 ! to handle cff2>>kD2deep when k=N(ng) & cff2-cff4=0
@@ -472,10 +510,18 @@
      &                 (cff4+eps)
               END IF
 !
+#  ifdef KP_OPT_STOKES_CSE
+              sdrx=sdrx+0.5*kp_savg(is)*facto2
+#  else
               sdrx=sdrx+0.5*(spec_us(i-1,j,is)+spec_us(i,j,is))*facto2
+#  endif
               is=is+1
 !
+#  ifdef KP_OPT_STOKES_CSE
+              cff3=kp_t3(is)
+#  else
               cff3=0.5_r8*fac3*(spec_wn(i-1,j,is)+spec_wn(i,j,is))
+#  endif
               cff2=-0.5_r8*cff3*(cff6+cff7)
 !   
             END DO
@@ -569,6 +615,18 @@
         DO i=Istr,Iend
           fac3=Dstp(i,j-1)+Dstp(i,j)
           ofac3=1.0_r8/fac3
+#  ifdef KP_OPT_STOKES_CSE
+!
+!  KP 方案1：v 段谱预计算（j-1/2 stagger），与 u 段同构逐位一致。
+!
+          kp_f3h=0.5_r8*fac3
+          DO is=1,MSCs
+            kp_wnavg(is)=spec_wn(i,j-1,is)+spec_wn(i,j,is)
+            kp_t3(is)=kp_f3h*kp_wnavg(is)
+            kp_sh2(is)=SINH(0.5_r8*kp_t3(is))**2.0_r8
+            kp_savg(is)=spec_vs(i,j-1,is)+spec_vs(i,j,is)
+          END DO
+#  endif
           DO k=1,N(ng)
             cff6=-1.0_r8+((z_w(i,j-1,k  )+z_w(i,j,k))-                  &
      &                    (z_w(i,j-1,0  )+z_w(i,j,0)))*ofac3
@@ -586,7 +644,11 @@
 ! Store -2k(z_w-Dstp) for elseif in cff2, not used for Energy with
 ! Spectral Stokes
 ! 
+#  ifdef KP_OPT_STOKES_CSE
+            cff3 = kp_t3(is)
+#  else
             cff3 = 0.5_r8*fac3*(spec_wn(i,j-1,is)+spec_wn(i,j,is))
+#  endif
             cff2 = -0.5_r8*cff3*(cff6+cff7)
 !
 ! Compute Stokes drift when significant: with -2k(z_w-Dstp)<36. We do not add
@@ -597,6 +659,9 @@
             DO WHILE ((is.lt.MSCs).and.                                 &
      &                ((cff2.lt.kD2deep).or.(k.eq.N(ng))))
               cff4 = 0.5_r8*cff3*(cff6-cff7)
+#  ifdef KP_OPT_STOKES_CSE
+              cff5 = 2.0_r8*cff4*kp_sh2(is)
+#  endif
 !
               IF(cff3.lt.kD2deep) THEN
 !
@@ -604,8 +669,13 @@
 ! cosh & sinh^2 will be within r8 precision. Also, since cff4<cff2<36,
 ! sinh(cff4)/cff4 from layer averaging is always within r8 precision.
 !
+#  ifdef KP_OPT_STOKES_CSE
+                facto2=SINH(cff4)*COSH(cff3-cff2)/                      &
+     &                     (cff5+eps)
+#  else
                 facto2=SINH(cff4)*COSH(cff3-cff2)/                      &
      &                     (2.0_r8*cff4*SINH(0.5_r8*cff3)**2.0_r8+eps)
+#  endif
               ELSE
 !
 ! Deep water formulation when kD>=18. Use more accurate expression 
@@ -615,9 +685,17 @@
                                EXP(-cff2-cff4))/(cff4+eps)
               END IF
 !
+#  ifdef KP_OPT_STOKES_CSE
+              sdry=sdry+0.5*kp_savg(is)*facto2
+#  else
               sdry=sdry+0.5*(spec_vs(i,j-1,is)+spec_vs(i,j,is))*facto2
+#  endif
               is=is+1
+#  ifdef KP_OPT_STOKES_CSE
+              cff3 = kp_t3(is)
+#  else
               cff3 = 0.5_r8*fac3*(spec_wn(i,j-1,is)+spec_wn(i,j,is))
+#  endif
               cff2 = -0.5_r8*cff3*(cff6+cff7)
             END DO
 !
